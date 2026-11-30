@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gasolineras card demo</title>
+  <!-- Local development only: renders the card with a fake `hass` object and the live API.
+       Serve the repository root (for example `npx serve .`) and open /demo/. -->
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; padding: 16px; display: grid; gap: 16px; max-width: 480px;
+      font-family: Roboto, system-ui, sans-serif; background: #111318; color: #e3e3e3;
+      --primary-color: #03a9f4; --text-primary-color: #fff; --primary-text-color: #e3e3e3;
+      --secondary-text-color: #9aa0a6; --secondary-background-color: #22252b; --card-background-color: #1a1c21;
+      --success-color: #43a047;
+    }
+    ha-card { display: block; background: var(--card-background-color); border-radius: 16px; }
+    h2 { font-size: 13px; font-weight: 500; color: #9aa0a6; margin: 8px 0 -8px; }
+  </style>
+</head>
+<body>
+  <h2>Usuario con persona enlazada (es)</h2>
+  <gasolineras-card data-scenario="auto"></gasolineras-card>
+  <h2>Entidad fija, catalán, GLP y gasolina 98, Apple Maps, color propio</h2>
+  <gasolineras-card data-scenario="entity"></gasolineras-card>
+  <h2>Usuario sin persona (en)</h2>
+  <gasolineras-card data-scenario="nobody"></gasolineras-card>
+  <h2>Posición fuera de España</h2>
+  <gasolineras-card data-scenario="abroad"></gasolineras-card>
+
+  <script type="module">
+    // Stand-in for Home Assistant's <ha-icon>, drawing the same Material Design Icons.
+    customElements.define('ha-icon', class extends HTMLElement {
+      static observedAttributes = ['icon'];
+      async attributeChangedCallback(_, __, icon) {
+        const name = String(icon || '').replace(/^mdi:/, '');
+        const svg = await fetch(`https://cdn.jsdelivr.net/npm/@mdi/svg@7.4.47/svg/${name}.svg`).then((r) => r.text());
+        this.innerHTML = svg.replace('<svg ', '<svg fill="currentColor" width="100%" height="100%" ');
+        this.style.cssText = 'display:inline-block;width:var(--mdc-icon-size,24px);height:var(--mdc-icon-size,24px)';
+      }
+    });
+    await import('../gasolineras-card.js');
+    const person = (name, uid, lat, lon) => ({
+      state: 'not_home', attributes: { friendly_name: name, user_id: uid, latitude: lat, longitude: lon },
+    });
+    const states = {
+      'person.demo': person('Demo', 'user-demo', 40.4169, -3.7035),
+      'device_tracker.demo_phone': { state: 'not_home', attributes: { friendly_name: 'Demo phone', latitude: 41.3874, longitude: 2.1686 } },
+      'device_tracker.abroad': { state: 'not_home', attributes: { friendly_name: 'Paris', latitude: 48.8566, longitude: 2.3522 } },
+    };
+    const scenarios = {
+      auto: [{}, { user: { id: 'user-demo' }, locale: { language: 'es' } }],
+      entity: [
+        { entity: 'device_tracker.demo_phone', title: 'Barcelona', fuels: ['lpg', 'gasoline_98'], maps: 'apple', count: 3, accent_color: '#F4C95D' },
+        { user: { id: 'user-demo' }, locale: { language: 'ca' } },
+      ],
+      nobody: [{}, { user: { id: 'someone-else' }, locale: { language: 'en' } }],
+      abroad: [{ entity: 'device_tracker.abroad' }, { user: { id: 'user-demo' }, locale: { language: 'es' } }],
+    };
+    for (const card of document.querySelectorAll('gasolineras-card')) {
+      const [config, hass] = scenarios[card.dataset.scenario];
+      card.setConfig(config);
+      card.hass = { ...hass, states };
+    }
+  </script>
+</body>
+</html>

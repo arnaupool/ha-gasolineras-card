@@ -1,0 +1,15 @@
+{
+  "name": "ha-gasolineras-card",
+  "version": "1.0.0",
+  "description": "Home Assistant card with the cheapest fuel stations in Spain around a person or device tracker.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test \"test/**/*.test.mjs\"",
+    "bounds": "node scripts/build-bounds.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
