@@ -9,7 +9,7 @@
  * License: MIT.
  */
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 
 const CARD_TAG = 'gasolineras-card';
 const EDITOR_TAG = 'gasolineras-card-editor';
@@ -132,7 +132,11 @@ const I18N = {
     outside: 'La posición está fuera de España: no hay datos.',
     none: 'Ninguna gasolinera a {radius} km.',
     error: 'No se han podido cargar los precios ({error}).',
-    partial: 'faltan datos de alguna provincia',
+    stale: 'No se han podido actualizar los precios ({error}). Se muestran los guardados {age}.',
+    err_unreachable: 'el servicio del Ministerio no responde',
+    err_timeout: 'el servicio del Ministerio tarda demasiado en responder',
+    err_http: 'el servicio del Ministerio ha devuelto el error {code}',
+    partial: 'Faltan gasolineras de parte de la zona porque no se han podido descargar ({error}).',
     average: 'media {price} · {count} gasolineras',
     vs_average: '{diff} vs media',
     refresh: 'Actualizar',
@@ -162,7 +166,11 @@ const I18N = {
     outside: 'La posició és fora d\'Espanya: no hi ha dades.',
     none: 'Cap gasolinera a {radius} km.',
     error: 'No s\'han pogut carregar els preus ({error}).',
-    partial: 'falten dades d\'alguna província',
+    stale: 'No s\'han pogut actualitzar els preus ({error}). Es mostren els desats {age}.',
+    err_unreachable: 'el servei del Ministeri no respon',
+    err_timeout: 'el servei del Ministeri tarda massa a respondre',
+    err_http: 'el servei del Ministeri ha retornat l\'error {code}',
+    partial: 'Falten gasolineres d\'una part de la zona perquè no s\'han pogut descarregar ({error}).',
     average: 'mitjana {price} · {count} gasolineres',
     vs_average: '{diff} vs mitjana',
     refresh: 'Actualitza',
@@ -192,7 +200,11 @@ const I18N = {
     outside: 'The position is outside Spain: no data.',
     none: 'No fuel station within {radius} km.',
     error: 'Could not load prices ({error}).',
-    partial: 'some province data is missing',
+    stale: 'Prices could not be updated ({error}). Showing prices saved {age}.',
+    err_unreachable: 'the ministry service is not responding',
+    err_timeout: 'the ministry service is taking too long to respond',
+    err_http: 'the ministry service returned error {code}',
+    partial: 'Part of the area is missing because its stations could not be downloaded ({error}).',
     average: 'average {price} · {count} stations',
     vs_average: '{diff} vs average',
     refresh: 'Refresh',
@@ -226,6 +238,26 @@ export function languageOf(hass) {
   if (lang.startsWith('ca')) return 'ca';
   if (lang.startsWith('en')) return 'en';
   return 'es';
+}
+
+// "hace 3 horas" / "fa 3 hores" / "3 hours ago", never less than one minute.
+export function relativeAge(timestamp, lang, now = Date.now()) {
+  const rtf = new Intl.RelativeTimeFormat(lang, { numeric: 'always' });
+  const minutes = Math.max(1, Math.round((now - timestamp) / 60000));
+  if (minutes < 60) return rtf.format(-minutes, 'minute');
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return rtf.format(-hours, 'hour');
+  return rtf.format(-Math.round(hours / 24), 'day');
+}
+
+// Human wording for the loader's error codes ('unreachable', 'timeout', 'HTTP 503', ...).
+export function describeError(error, t) {
+  const text = String(error || '');
+  if (text === 'unreachable') return t.err_unreachable;
+  if (text === 'timeout') return t.err_timeout;
+  const http = /^HTTP (\d+)$/.exec(text);
+  if (http) return format(t.err_http, { code: http[1] });
+  return text;
 }
 
 export function format(template, vars) {
@@ -430,7 +462,11 @@ async function fetchProvince(province) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return compactResponse(await response.json());
   } catch (e) {
-    throw e && e.name === 'AbortError' ? new Error('timeout') : e;
+    if (e && e.name === 'AbortError') throw new Error('timeout');
+    // fetch rejects with a TypeError when the server is unreachable, and also when it
+    // answers with an error page that lacks CORS headers (the ministry's 503 page does).
+    if (e instanceof TypeError) throw new Error('unreachable');
+    throw e;
   } finally {
     clearTimeout(timer);
   }
@@ -449,7 +485,7 @@ export function loadProvince(province, force = false) {
     })
     .catch((error) => {
       const stale = cacheRead(province);
-      if (stale) return { ...stale, stale: true };
+      if (stale) return { ...stale, stale: true, error: (error && error.message) || String(error) };
       throw error;
     })
     .finally(() => inflight.delete(province));
@@ -505,6 +541,11 @@ const STYLE = `
     background: var(--gc-accent); color: var(--gc-on-accent); }
   .go ha-icon { --mdc-icon-size: 22px; }
   .msg { padding: 18px 8px; text-align: center; color: var(--secondary-text-color); }
+  .warn { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 14px;
+    font-size: 13px; line-height: 1.35; color: var(--primary-text-color);
+    background: color-mix(in srgb, var(--warning-color, #ffa600) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--warning-color, #ffa600) 55%, transparent); }
+  .warn ha-icon { --mdc-icon-size: 20px; color: var(--warning-color, #ffa600); flex: none; }
   .foot { margin-top: 8px; font-size: 11px; color: var(--secondary-text-color); text-align: center; }
 `;
 
@@ -627,8 +668,9 @@ function register() {
 
       let result = null;
       let error = null;
-      let partial = false;
       let date = '';
+      let staleSince = 0; // Oldest download time among provinces served from cache after a failure.
+      let missing = false; // A province could not be loaded at all.
       const provinces = provincesFor(lat, lon, radius);
       if (!provinces.length) {
         error = 'outside';
@@ -638,23 +680,35 @@ function register() {
         for (const r of settled) {
           if (r.status === 'fulfilled') {
             for (const s of r.value.stations) stations.push(s);
-            if (r.value.stale) partial = true;
+            if (r.value.stale) {
+              staleSince = staleSince ? Math.min(staleSince, r.value.t) : r.value.t;
+              if (!error) error = r.value.error;
+            }
             if (!date) date = r.value.date;
           } else {
-            partial = true;
+            missing = true;
             if (!error) error = (r.reason && r.reason.message) || String(r.reason);
           }
         }
         if (settled.some((r) => r.status === 'fulfilled')) {
           result = rankStations(stations, lat, lon, radius, this._config.fuels, this._config.count);
-          error = null;
         }
       }
       if (token !== this._token) return; // A newer request superseded this one.
       this._loading = false;
       if (result) {
-        this._result = { ...result, radius, date, partial };
-        this._loadedAt = Date.now();
+        const degraded = Boolean(staleSince || missing);
+        this._result = {
+          ...result,
+          radius,
+          date,
+          fetchedAt: staleSince || Date.now(),
+          staleSince,
+          missing,
+          problem: degraded ? error || 'error' : null,
+        };
+        // Degraded data is retried every RETRY_AFTER_MS instead of waiting for the cache TTL.
+        this._loadedAt = degraded ? 0 : Date.now();
         this._error = null;
       } else {
         if (error === 'outside') this._result = null;
@@ -709,13 +763,27 @@ function register() {
       } else if (this._error === 'outside') {
         html += `<div class="msg">${escapeHtml(t.outside)}</div>`;
       } else if (!result) {
-        html += `<div class="msg">${escapeHtml(this._error ? format(t.error, { error: this._error }) : t.locating)}</div>`;
+        html += `<div class="msg">${escapeHtml(this._error ? format(t.error, { error: describeError(this._error, t) }) : t.locating)}</div>`;
       } else {
+        html += this._renderWarning(result, t, lang);
         for (const group of result.groups) html += this._renderGroup(group, result.radius, t, price, km);
-        const notes = [t.source, result.date ? escapeHtml(result.date.slice(0, 16)) : '', result.partial || this._error ? t.partial : ''];
-        html += `<div class="foot">${notes.filter(Boolean).join(' · ')}</div>`;
+        const notes = [t.source, result.date ? result.date.slice(0, 16) : ''];
+        html += `<div class="foot">${escapeHtml(notes.filter(Boolean).join(' · '))}</div>`;
       }
       root.innerHTML = html;
+    }
+
+    // Visible banner when the prices on screen are not fresh: the last refresh failed
+    // (old prices kept), some provinces came from an older cache, or some are missing.
+    _renderWarning(result, t, lang) {
+      const raw = this._error || result.problem;
+      if (!raw) return '';
+      const error = describeError(raw, t);
+      const text =
+        result.missing && !result.staleSince && !this._error
+          ? format(t.partial, { error })
+          : format(t.stale, { error, age: relativeAge(result.fetchedAt, lang) });
+      return `<div class="warn" role="alert"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span>${escapeHtml(text)}</span></div>`;
     }
 
     _renderGroup(group, radius, t, price, km) {

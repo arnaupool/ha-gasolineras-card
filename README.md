@@ -14,6 +14,7 @@ Usa los precios oficiales del Ministerio para la Transición Ecológica. No nece
 - Lista las más baratas por combustible (diésel y gasolina 95 por defecto; hay 12 disponibles) con precio, distancia, horario y diferencia con la media de la zona.
 - Permite cambiar el radio desde la propia tarjeta (5, 10, 20 o 30 km por defecto). Recuerda la elección en cada dispositivo.
 - Se actualiza sola cuando te mueves más de 300 m o cuando los datos tienen más de 30 minutos.
+- Si el servicio del Ministerio falla, sigue mostrando los últimos precios guardados con un aviso visible que indica el error y su antigüedad, y reintenta cada minuto.
 - Está en castellano, catalán e inglés, según el idioma de tu perfil de Home Assistant.
 - Incluye editor visual.
 

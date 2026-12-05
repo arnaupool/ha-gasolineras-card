@@ -52,7 +52,13 @@ test('a failed download falls back to stale cache, or fails without one', async 
   fail = true;
   const stale = await loadProvince('03', true);
   assert.equal(stale.stale, true);
+  assert.equal(stale.error, 'HTTP 503', 'the failure reason travels with the cached data');
   await assert.rejects(loadProvince('04'), /HTTP 503/);
+});
+
+test('a network failure (or an error page without CORS) is reported as unreachable', async () => {
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  await assert.rejects(loadProvince('05'), /unreachable/);
 });
 
 test('the cache keeps at most six provinces', async () => {

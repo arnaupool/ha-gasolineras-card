@@ -5,6 +5,7 @@ import {
   FUELS,
   brandCase,
   cleanText,
+  describeError,
   MAPS,
   PROVINCE_BOUNDS,
   compactResponse,
@@ -17,6 +18,7 @@ import {
   positionOf,
   provincesFor,
   rankStations,
+  relativeAge,
   textColorFor,
   titleCase,
 } from '../gasolineras-card.js';
@@ -137,6 +139,24 @@ test('normalizeConfig fills defaults and validates every option', () => {
   assert.throws(() => normalizeConfig({ count: 0 }), /count/);
   assert.throws(() => normalizeConfig({ maps: 'bing' }), /maps/);
   assert.throws(() => normalizeConfig(null), /Invalid/);
+});
+
+test('relativeAge describes how old saved prices are', () => {
+  const now = Date.UTC(2026, 0, 1, 12, 0, 0);
+  assert.equal(relativeAge(now - 3 * 3600e3, 'es', now), 'hace 3 horas');
+  assert.equal(relativeAge(now - 3 * 3600e3, 'ca', now), 'fa 3 hores');
+  assert.equal(relativeAge(now - 3 * 3600e3, 'en', now), '3 hours ago');
+  assert.equal(relativeAge(now - 20 * 60e3, 'es', now), 'hace 20 minutos');
+  assert.equal(relativeAge(now - 5e3, 'en', now), '1 minute ago', 'never less than one minute');
+  assert.equal(relativeAge(now - 3 * 86400e3, 'es', now), 'hace 3 días');
+});
+
+test('describeError turns loader codes into readable text', () => {
+  const t = { err_unreachable: 'down', err_timeout: 'slow', err_http: 'error {code}' };
+  assert.equal(describeError('unreachable', t), 'down');
+  assert.equal(describeError('timeout', t), 'slow');
+  assert.equal(describeError('HTTP 503', t), 'error 503');
+  assert.equal(describeError('unexpected API response', t), 'unexpected API response');
 });
 
 test('maps links point to the station coordinates', () => {
