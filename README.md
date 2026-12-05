@@ -14,7 +14,8 @@ Usa los precios oficiales del Ministerio para la Transición Ecológica. No nece
 - Lista las más baratas por combustible (diésel y gasolina 95 por defecto; hay 12 disponibles) con precio, distancia, horario y diferencia con la media de la zona.
 - Permite cambiar el radio desde la propia tarjeta (5, 10, 20 o 30 km por defecto). Recuerda la elección en cada dispositivo.
 - Se actualiza sola cuando te mueves más de 300 m o cuando los datos tienen más de 30 minutos.
-- Si el servicio del Ministerio falla, sigue mostrando los últimos precios guardados con un aviso visible que indica el error y su antigüedad, y reintenta cada minuto.
+- Si el servicio del Ministerio falla, sigue mostrando los últimos precios guardados con un aviso visible que indica el error y su antigüedad.
+- Se recupera sola cuando el servicio vuelve, sin recargar la página (ver [Caídas del servicio](#caídas-del-servicio)).
 - Está en castellano, catalán e inglés, según el idioma de tu perfil de Home Assistant.
 - Incluye editor visual.
 
@@ -116,6 +117,17 @@ gasolineras-on-accent-color: "#1c1b1f"
 
 Datos: [Geoportal de Gasolineras](https://geoportalgasolineras.es) del Ministerio para la Transición Ecológica y el Reto Demográfico, reutilizados según sus condiciones de datos abiertos.
 
+## Caídas del servicio
+
+El servicio del Ministerio a veces deja de responder durante horas o días. La tarjeta se protege así:
+
+- **Reintentos espaciados:** tras un fallo vuelve a probar al cabo de 1, 2, 4 y 8 minutos, y después cada 15. Entre medias usa la copia guardada y no hace peticiones, aunque Home Assistant actualice el panel.
+- **Recuperación inmediata:** al volver a abrir la app o al recuperar la conexión, prueba en el momento. El botón de actualizar siempre prueba.
+- **Respuestas rotas:** si el servicio vuelve a medias (una página de mantenimiento, un aviso de error o muchas menos gasolineras que la copia guardada), la tarjeta no sobrescribe los precios buenos y lo trata como un fallo más.
+- **Caché dañada:** si una provincia guardada o el índice de la caché se corrompen, se descartan y se vuelven a descargar. Si el almacenamiento se llena, se liberan primero las provincias más antiguas.
+
+Cuando la descarga vuelve a funcionar, el aviso desaparece solo.
+
 ## Limitaciones
 
 - La distancia es en línea recta, no por carretera. La ruta en el mapa puede ser algo más larga.
@@ -147,3 +159,5 @@ A Home Assistant card listing the cheapest fuel stations in Spain around a perso
 Install it with HACS as a custom repository (category **Dashboard**) and add `type: custom:gasolineras-card`. With no options, it uses the `person` linked to the logged-in user, so every household member sees stations around their own phone. Set `entity` to follow any `person`, `device_tracker` or `zone` instead. All options are listed in the table above; the UI is available in Spanish, Catalan and English.
 
 The browser downloads only the provinces that intersect the search radius, so the exact position never leaves the device.
+
+When the ministry service goes down, the card keeps showing the saved prices with a visible warning, retries with a back-off (1, 2, 4, 8, then every 15 minutes), retries at once when the app returns to the foreground or the network comes back, refuses broken or truncated answers, and repairs a damaged cache. It recovers by itself when the service is back.

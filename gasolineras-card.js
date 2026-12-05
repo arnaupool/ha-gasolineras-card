@@ -9,7 +9,7 @@
  * License: MIT.
  */
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 
 const CARD_TAG = 'gasolineras-card';
 const EDITOR_TAG = 'gasolineras-card-editor';
@@ -23,7 +23,14 @@ const RADIUS_KEY = CACHE_PREFIX + 'radius';
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const CACHE_MAX_PROVINCES = 6;
 const FETCH_TIMEOUT_MS = 20 * 1000;
-const RETRY_AFTER_MS = 60 * 1000;
+// While the service fails, retries wait 1, 2, 4, 8 and then 15 minutes.
+const BACKOFF_BASE_MS = 60 * 1000;
+const BACKOFF_MAX_MS = 15 * 60 * 1000;
+// Opening the app or getting the network back retries at once, but not more often than this.
+const WAKE_RETRY_MIN_MS = 15 * 1000;
+// A download with far fewer stations than a recent copy is treated as a broken answer.
+const SHRINK_RATIO = 0.5;
+const SHRINK_CHECK_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 const MOVE_THRESHOLD_KM = 0.3;
 const BOUNDS_MARGIN_KM = 5;
 const NEAREST_TOWN_MAX_KM = 15;
@@ -136,6 +143,9 @@ const I18N = {
     err_unreachable: 'el servicio del Ministerio no responde',
     err_timeout: 'el servicio del Ministerio tarda demasiado en responder',
     err_http: 'el servicio del Ministerio ha devuelto el error {code}',
+    auto_retry: 'Se reintentará automáticamente.',
+    err_invalid: 'el servicio del Ministerio ha devuelto datos no válidos',
+    err_incomplete: 'el servicio del Ministerio ha devuelto datos incompletos',
     partial: 'Faltan gasolineras de parte de la zona porque no se han podido descargar ({error}).',
     average: 'media {price} · {count} gasolineras',
     vs_average: '{diff} vs media',
@@ -170,6 +180,9 @@ const I18N = {
     err_unreachable: 'el servei del Ministeri no respon',
     err_timeout: 'el servei del Ministeri tarda massa a respondre',
     err_http: 'el servei del Ministeri ha retornat l\'error {code}',
+    auto_retry: 'Es tornarà a provar automàticament.',
+    err_invalid: 'el servei del Ministeri ha retornat dades no vàlides',
+    err_incomplete: 'el servei del Ministeri ha retornat dades incompletes',
     partial: 'Falten gasolineres d\'una part de la zona perquè no s\'han pogut descarregar ({error}).',
     average: 'mitjana {price} · {count} gasolineres',
     vs_average: '{diff} vs mitjana',
@@ -204,6 +217,9 @@ const I18N = {
     err_unreachable: 'the ministry service is not responding',
     err_timeout: 'the ministry service is taking too long to respond',
     err_http: 'the ministry service returned error {code}',
+    auto_retry: 'It will retry automatically.',
+    err_invalid: 'the ministry service returned invalid data',
+    err_incomplete: 'the ministry service returned incomplete data',
     partial: 'Part of the area is missing because its stations could not be downloaded ({error}).',
     average: 'average {price} · {count} stations',
     vs_average: '{diff} vs average',
@@ -255,6 +271,8 @@ export function describeError(error, t) {
   const text = String(error || '');
   if (text === 'unreachable') return t.err_unreachable;
   if (text === 'timeout') return t.err_timeout;
+  if (text === 'invalid') return t.err_invalid;
+  if (text === 'incomplete') return t.err_incomplete;
   const http = /^HTTP (\d+)$/.exec(text);
   if (http) return format(t.err_http, { code: http[1] });
   return text;
@@ -298,7 +316,11 @@ export function cleanText(value) {
 // Station tuple kept in the cache: [lat, lon, brand, address, town, hours, prices[]]
 // where prices follows the order of FUEL_KEYS and holds null when not sold.
 export function compactResponse(json) {
-  if (!json || !Array.isArray(json.ListaEESSPrecio)) throw new Error('unexpected API response');
+  if (!json || !Array.isArray(json.ListaEESSPrecio)) throw new Error('invalid');
+  // The service reports its own failures in this field while still answering 200.
+  if (json.ResultadoConsulta !== undefined && String(json.ResultadoConsulta).trim().toUpperCase() !== 'OK') {
+    throw new Error('invalid');
+  }
   const stations = [];
   for (const s of json.ListaEESSPrecio) {
     const lat = parseNumber(s['Latitud']);
@@ -413,9 +435,42 @@ export function positionOf(state) {
 // ---------------------------------------------------------------------------
 // Data loading: per-province download, shared between cards, cached in
 // localStorage with a size cap. A failed download falls back to stale cache.
+//
+// Self-healing while the ministry service is down:
+// - Automatic loads back off (1, 2, 4, 8, then 15 minutes) and answer from the
+//   saved copy in between, so a long outage does not hammer the service.
+// - A broken answer (an HTML page, an error flag, far fewer stations than the
+//   saved copy) never overwrites good saved prices.
+// - A damaged cache entry or index is repaired instead of blocking the cache.
 // ---------------------------------------------------------------------------
 
 const inflight = new Map();
+
+// Shared by every card on the page.
+const health = { failures: 0, error: null, retryAt: 0 };
+
+export function serviceHealth() {
+  return { ...health };
+}
+
+export function resetServiceHealth() {
+  health.failures = 0;
+  health.error = null;
+  health.retryAt = 0;
+}
+
+export function backoffDelay(failures) {
+  return Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1));
+}
+
+function markFailure(error) {
+  health.error = error;
+  // Provinces failing in the same round count once.
+  if (Date.now() < health.retryAt) return;
+  health.failures += 1;
+  // Some jitter so that devices that lost the service together do not retry together.
+  health.retryAt = Date.now() + backoffDelay(health.failures) * (0.9 + Math.random() * 0.2);
+}
 
 function storage() {
   try {
@@ -425,32 +480,81 @@ function storage() {
   }
 }
 
+const provinceOfKey = (key) => {
+  const id = key && key.startsWith(CACHE_PREFIX) ? key.slice(CACHE_PREFIX.length) : '';
+  return /^\d{2}$/.test(id) ? id : null;
+};
+
 function cacheRead(province) {
   const ls = storage();
   if (!ls) return null;
+  const key = CACHE_PREFIX + province;
   try {
-    const value = JSON.parse(ls.getItem(CACHE_PREFIX + province) || 'null');
-    return value && Array.isArray(value.stations) ? value : null;
+    const raw = ls.getItem(key);
+    if (!raw) return null;
+    const value = JSON.parse(raw);
+    if (value && Array.isArray(value.stations) && Number.isFinite(value.t)) return value;
   } catch (e) {
-    return null;
+    // Damaged entry: dropped below.
   }
+  try {
+    ls.removeItem(key); // Download it again instead of failing on it forever.
+  } catch (e) {
+    // Blocked storage: nothing to repair.
+  }
+  return null;
+}
+
+// Download time of each stored province. Entries missing from the index (after a
+// damaged index was reset) get time 0, so they are the first to be evicted.
+function readIndex(ls) {
+  let index = null;
+  try {
+    index = JSON.parse(ls.getItem(CACHE_INDEX_KEY) || '{}');
+  } catch (e) {
+    index = null;
+  }
+  if (!index || typeof index !== 'object' || Array.isArray(index)) index = {};
+  const stored = [];
+  for (let i = 0; i < ls.length; i++) {
+    const id = provinceOfKey(ls.key(i));
+    if (id) stored.push(id);
+  }
+  const clean = {};
+  for (const id of stored) clean[id] = Number.isFinite(index[id]) ? index[id] : 0;
+  return clean;
 }
 
 function cacheWrite(province, data) {
   const ls = storage();
   if (!ls) return;
   try {
-    const index = JSON.parse(ls.getItem(CACHE_INDEX_KEY) || '{}');
-    index[province] = data.t;
-    const keep = Object.keys(index).sort((a, b) => index[b] - index[a]);
-    for (const old of keep.slice(CACHE_MAX_PROVINCES)) {
+    const index = readIndex(ls);
+    delete index[province];
+    // Oldest first.
+    const others = Object.keys(index).sort((a, b) => index[a] - index[b]);
+    while (others.length >= CACHE_MAX_PROVINCES) {
+      const old = others.shift();
       ls.removeItem(CACHE_PREFIX + old);
       delete index[old];
     }
+    const text = JSON.stringify(data);
+    for (;;) {
+      try {
+        ls.setItem(CACHE_PREFIX + province, text);
+        index[province] = data.t;
+        break;
+      } catch (e) {
+        // Storage full: free the oldest other province and try again.
+        if (!others.length) break;
+        const old = others.shift();
+        ls.removeItem(CACHE_PREFIX + old);
+        delete index[old];
+      }
+    }
     ls.setItem(CACHE_INDEX_KEY, JSON.stringify(index));
-    ls.setItem(CACHE_PREFIX + province, JSON.stringify(data));
   } catch (e) {
-    // Storage full or blocked: the data is still used for this session.
+    // Storage blocked: the data is still used for this session.
   }
 }
 
@@ -463,6 +567,8 @@ async function fetchProvince(province) {
     return compactResponse(await response.json());
   } catch (e) {
     if (e && e.name === 'AbortError') throw new Error('timeout');
+    // A maintenance page served with status 200 is not JSON.
+    if (e instanceof SyntaxError) throw new Error('invalid');
     // fetch rejects with a TypeError when the server is unreachable, and also when it
     // answers with an error page that lacks CORS headers (the ministry's 503 page does).
     if (e instanceof TypeError) throw new Error('unreachable');
@@ -472,21 +578,41 @@ async function fetchProvince(province) {
   }
 }
 
-export function loadProvince(province, force = false) {
-  if (!force) {
-    const cached = cacheRead(province);
-    if (cached && Date.now() - cached.t < CACHE_TTL_MS) return Promise.resolve(cached);
+// A service coming back from an outage can answer before its data is complete.
+export function checkComplete(data, previous, now = Date.now()) {
+  if (!data.stations.length) throw new Error('incomplete');
+  if (
+    previous &&
+    now - previous.t < SHRINK_CHECK_MAX_AGE_MS &&
+    data.stations.length < previous.stations.length * SHRINK_RATIO
+  ) {
+    throw new Error('incomplete');
   }
+}
+
+// Options: force skips the fresh cache and the back-off (the refresh button);
+// retry only skips the back-off (the app came back to the foreground or online).
+export function loadProvince(province, options = {}) {
+  const { force = false, retry = false } = typeof options === 'boolean' ? { force: options } : options;
+  const cached = cacheRead(province);
+  if (!force && cached && Date.now() - cached.t < CACHE_TTL_MS) return Promise.resolve(cached);
   if (inflight.has(province)) return inflight.get(province);
+  if (!force && !retry && Date.now() < health.retryAt) {
+    if (cached) return Promise.resolve({ ...cached, stale: true, error: health.error });
+    return Promise.reject(new Error(health.error || 'unreachable'));
+  }
   const job = fetchProvince(province)
     .then((data) => {
+      checkComplete(data, cached);
       cacheWrite(province, data);
+      resetServiceHealth();
       return data;
     })
     .catch((error) => {
-      const stale = cacheRead(province);
-      if (stale) return { ...stale, stale: true, error: (error && error.message) || String(error) };
-      throw error;
+      const message = (error && error.message) || String(error);
+      markFailure(message);
+      if (cached) return { ...cached, stale: true, error: message };
+      throw new Error(message);
     })
     .finally(() => inflight.delete(province));
   inflight.set(province, job);
@@ -564,8 +690,22 @@ function register() {
       super();
       this._token = 0;
       this._lastAttempt = 0;
+      this._retryTimer = null;
+      this._onWake = () => this._wake();
       this.attachShadow({ mode: 'open' }).innerHTML = `<style>${STYLE}</style><ha-card><div id="content"></div></ha-card>`;
       this.shadowRoot.addEventListener('click', (ev) => this._onClick(ev));
+    }
+
+    connectedCallback() {
+      window.addEventListener('online', this._onWake);
+      document.addEventListener('visibilitychange', this._onWake);
+      if (this._needsRetry()) this._scheduleRetry();
+    }
+
+    disconnectedCallback() {
+      window.removeEventListener('online', this._onWake);
+      document.removeEventListener('visibilitychange', this._onWake);
+      this._clearRetry();
     }
 
     static getConfigElement() {
@@ -650,12 +790,45 @@ function register() {
       const [lat, lon] = source.position;
       const now = Date.now();
       const moved = !this._origin || haversineKm(this._origin[0], this._origin[1], lat, lon) > MOVE_THRESHOLD_KM;
-      const stale = now - this._loadedAt > CACHE_TTL_MS && !this._loading && now - this._lastAttempt > RETRY_AFTER_MS;
+      const stale =
+        now - this._loadedAt > CACHE_TTL_MS &&
+        !this._loading &&
+        now - this._lastAttempt > WAKE_RETRY_MIN_MS &&
+        now >= serviceHealth().retryAt;
       if (force || moved || stale) this._load(false);
       else if (!previous || previous.name !== source.name) this._render();
     }
 
-    async _load(force) {
+    // Something on screen is not up to date and should be fetched again by itself.
+    _needsRetry() {
+      if (this._error) return this._error !== 'outside';
+      return Boolean(this._result && this._result.problem);
+    }
+
+    _clearRetry() {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
+
+    // Retries when the back-off expires, without waiting for Home Assistant to push an update.
+    _scheduleRetry() {
+      this._clearRetry();
+      const wait = Math.max(WAKE_RETRY_MIN_MS, serviceHealth().retryAt - Date.now());
+      this._retryTimer = setTimeout(() => {
+        this._retryTimer = null;
+        if (this.isConnected && !this._loading) this._load(false);
+      }, wait);
+    }
+
+    // Back to the foreground or back online: retry now if the data is not up to date.
+    _wake() {
+      if (document.visibilityState === 'hidden' || this._loading || !this.isConnected) return;
+      if (Date.now() - this._lastAttempt < WAKE_RETRY_MIN_MS) return;
+      if (this._needsRetry()) this._load(false, true);
+      else if (Date.now() - this._loadedAt > CACHE_TTL_MS) this._load(false);
+    }
+
+    async _load(force, retry = false) {
       const source = this._source;
       if (!source || !source.position) return;
       const [lat, lon] = source.position;
@@ -675,7 +848,7 @@ function register() {
       if (!provinces.length) {
         error = 'outside';
       } else {
-        const settled = await Promise.allSettled(provinces.map((p) => loadProvince(p, force)));
+        const settled = await Promise.allSettled(provinces.map((p) => loadProvince(p, { force, retry })));
         const stations = [];
         for (const r of settled) {
           if (r.status === 'fulfilled') {
@@ -707,13 +880,16 @@ function register() {
           missing,
           problem: degraded ? error || 'error' : null,
         };
-        // Degraded data is retried every RETRY_AFTER_MS instead of waiting for the cache TTL.
+        // Degraded data is retried on the back-off schedule instead of waiting for the cache TTL.
         this._loadedAt = degraded ? 0 : Date.now();
         this._error = null;
       } else {
         if (error === 'outside') this._result = null;
         this._error = error;
+        this._loadedAt = 0;
       }
+      if (this._needsRetry()) this._scheduleRetry();
+      else this._clearRetry();
       this._render();
     }
 
@@ -763,7 +939,8 @@ function register() {
       } else if (this._error === 'outside') {
         html += `<div class="msg">${escapeHtml(t.outside)}</div>`;
       } else if (!result) {
-        html += `<div class="msg">${escapeHtml(this._error ? format(t.error, { error: describeError(this._error, t) }) : t.locating)}</div>`;
+        const text = this._error ? `${format(t.error, { error: describeError(this._error, t) })} ${t.auto_retry}` : t.locating;
+        html += `<div class="msg">${escapeHtml(text)}</div>`;
       } else {
         html += this._renderWarning(result, t, lang);
         for (const group of result.groups) html += this._renderGroup(group, result.radius, t, price, km);
@@ -783,7 +960,7 @@ function register() {
         result.missing && !result.staleSince && !this._error
           ? format(t.partial, { error })
           : format(t.stale, { error, age: relativeAge(result.fetchedAt, lang) });
-      return `<div class="warn" role="alert"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span>${escapeHtml(text)}</span></div>`;
+      return `<div class="warn" role="alert"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span>${escapeHtml(`${text} ${t.auto_retry}`)}</span></div>`;
     }
 
     _renderGroup(group, radius, t, price, km) {

@@ -95,8 +95,10 @@ test('compactResponse keeps valid stations and drops broken ones', () => {
 });
 
 test('compactResponse rejects an unexpected payload', () => {
-  assert.throws(() => compactResponse({}), /unexpected/);
-  assert.throws(() => compactResponse(null), /unexpected/);
+  assert.throws(() => compactResponse({}), /invalid/);
+  assert.throws(() => compactResponse(null), /invalid/);
+  assert.throws(() => compactResponse({ ResultadoConsulta: 'ERROR', ListaEESSPrecio: [apiStation()] }), /invalid/);
+  assert.equal(compactResponse({ ResultadoConsulta: 'OK', ListaEESSPrecio: [apiStation()] }).stations.length, 1);
 });
 
 test('rankStations orders by price, breaks ties by distance and filters by radius', () => {
@@ -152,11 +154,13 @@ test('relativeAge describes how old saved prices are', () => {
 });
 
 test('describeError turns loader codes into readable text', () => {
-  const t = { err_unreachable: 'down', err_timeout: 'slow', err_http: 'error {code}' };
+  const t = { err_unreachable: 'down', err_timeout: 'slow', err_http: 'error {code}', err_invalid: 'bad', err_incomplete: 'partial' };
   assert.equal(describeError('unreachable', t), 'down');
   assert.equal(describeError('timeout', t), 'slow');
   assert.equal(describeError('HTTP 503', t), 'error 503');
-  assert.equal(describeError('unexpected API response', t), 'unexpected API response');
+  assert.equal(describeError('invalid', t), 'bad');
+  assert.equal(describeError('incomplete', t), 'partial');
+  assert.equal(describeError('something else', t), 'something else');
 });
 
 test('maps links point to the station coordinates', () => {
