@@ -9,13 +9,13 @@
  * License: MIT.
  */
 
-export const VERSION = '1.2.0';
+export const VERSION = '1.2.1';
 
 const CARD_TAG = 'gasolineras-card';
 const EDITOR_TAG = 'gasolineras-card-editor';
 
 const API_URL =
-  'https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroProvincia/';
+  'https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroProvincia/';
 
 const CACHE_PREFIX = 'gasolineras-card:v1:';
 const CACHE_INDEX_KEY = CACHE_PREFIX + 'index';

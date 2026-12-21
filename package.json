@@ -1,6 +1,6 @@
 {
   "name": "ha-gasolineras-card",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Home Assistant card with the cheapest fuel stations in Spain around a person or device tracker.",
   "type": "module",
   "private": true,

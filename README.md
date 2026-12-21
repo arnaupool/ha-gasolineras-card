@@ -111,7 +111,7 @@ gasolineras-on-accent-color: "#1c1b1f"
 
 ## Privacidad y datos
 
-- La tarjeta descarga los precios directamente desde el navegador o la app al servicio público del Ministerio (`sedeaplicaciones.minetur.gob.es`). No pasa por ningún otro servidor.
+- La tarjeta descarga los precios directamente desde el navegador o la app al servicio público del Ministerio (`energia.serviciosmin.gob.es`). No pasa por ningún otro servidor.
 - Solo pide las provincias que tocan el radio de búsqueda. Tu posición exacta no sale del dispositivo: el Ministerio solo ve qué provincias se consultan.
 - Guarda una copia reducida de cada provincia en el almacenamiento local del navegador durante 30 minutos, con un máximo de 6 provincias.
 
